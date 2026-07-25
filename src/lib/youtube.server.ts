@@ -166,6 +166,31 @@ export async function fetchRecentVideoStats(accessToken: string, max = 6): Promi
   });
 }
 
+export interface BestTimeSlot {
+  dayOfWeek: string; // "Mon".."Sun"
+  hourUtc: number;
+  avgViews: number;
+  sampleSize: number;
+}
+
+/** Groups recent videos by publish day-of-week + hour (UTC) and ranks by average views. */
+export function computeBestPostingTimes(videos: RecentVideo[]): BestTimeSlot[] {
+  const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const buckets = new Map<string, { total: number; count: number; day: string; hour: number }>();
+  for (const v of videos) {
+    const d = new Date(v.publishedAt);
+    const key = `${d.getUTCDay()}-${d.getUTCHours()}`;
+    const b = buckets.get(key) ?? { total: 0, count: 0, day: DAYS[d.getUTCDay()], hour: d.getUTCHours() };
+    b.total += v.viewCount;
+    b.count += 1;
+    buckets.set(key, b);
+  }
+  return [...buckets.values()]
+    .map((b) => ({ dayOfWeek: b.day, hourUtc: b.hour, avgViews: Math.round(b.total / b.count), sampleSize: b.count }))
+    .sort((a, b) => b.avgViews - a.avgViews)
+    .slice(0, 3);
+}
+
 export async function ensureFreshToken(row: {
   access_token: string;
   refresh_token: string;

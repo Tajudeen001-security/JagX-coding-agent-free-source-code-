@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { format } from "date-fns";
 import {
   Loader2, LogOut, Youtube, Sparkles, Trash2, Send, Calendar as CalIcon, X, Play, ExternalLink,
-  Users, Eye, Film, ThumbsUp, MessageCircle,
+  Users, Eye, Film, ThumbsUp, MessageCircle, Crown, Lock, Code2, ChevronDown, Clock, ListPlus,
 } from "lucide-react";
 
 import { supabase } from "@/integrations/supabase/client";
@@ -15,11 +15,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { Progress } from "@/components/ui/progress";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   createPost, deletePost, disconnectYouTube, generateMetadata, getYouTubeConnectUrl,
-  getYouTubeAccount, getYouTubeStats, listPosts, publishPostNow,
+  getYouTubeAccount, getYouTubeStats, listPosts, publishPostNow, bulkGenerateMetadata,
 } from "@/lib/posts.functions";
+import { getBillingStatus, createUpgradeCheckout } from "@/lib/billing.functions";
 
 function formatCompact(n: number) {
   return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n);
@@ -44,6 +47,33 @@ function Dashboard() {
   const publishFn = useServerFn(publishPostNow);
   const disconnFn = useServerFn(disconnectYouTube);
   const connectUrlFn = useServerFn(getYouTubeConnectUrl);
+  const billingFn = useServerFn(getBillingStatus);
+  const upgradeFn = useServerFn(createUpgradeCheckout);
+  const bulkFn = useServerFn(bulkGenerateMetadata);
+
+  const billingQuery = useQuery({ queryKey: ["billing"], queryFn: () => billingFn() });
+  const upgradeMut = useMutation({
+    mutationFn: () => upgradeFn(),
+    onSuccess: (res) => { window.location.href = res.authorizationUrl; },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const [showRaw, setShowRaw] = useState(false);
+  const [rawOutput, setRawOutput] = useState<string | null>(null);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkText, setBulkText] = useState("");
+  const bulkMut = useMutation({
+    mutationFn: (urls: string[]) => bulkFn({ data: { tiktokUrls: urls } }),
+    onSuccess: (res) => {
+      const ok = res.results.filter((r) => r.ok).length;
+      const fail = res.results.length - ok;
+      toast.success(`Generated ${ok} draft${ok === 1 ? "" : "s"}${fail ? `, ${fail} failed` : ""}`);
+      setBulkOpen(false);
+      setBulkText("");
+      qc.invalidateQueries({ queryKey: ["posts"] });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
 
   const ytQuery = useQuery({ queryKey: ["yt"], queryFn: () => getYT() });
   const statsQuery = useQuery({
@@ -65,9 +95,18 @@ function Dashboard() {
     onSuccess: (res) => {
       setMeta(res.meta);
       setTiktokInfo(res.info);
+      setRawOutput(res.raw);
+      setShowRaw(false);
       setDialogOpen(true);
+      qc.invalidateQueries({ queryKey: ["billing"] });
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => {
+      if (e.message.startsWith("UPGRADE_REQUIRED")) {
+        toast.error("Free plan limit reached this month — upgrade to Pro for unlimited generations.");
+      } else {
+        toast.error(e.message);
+      }
+    },
   });
 
   const createMut = useMutation({
@@ -90,8 +129,15 @@ function Dashboard() {
       setDialogOpen(false);
       setTiktokUrl(""); setMeta(null); setTiktokInfo(null); setSchedule("");
       qc.invalidateQueries({ queryKey: ["posts"] });
+      qc.invalidateQueries({ queryKey: ["billing"] });
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => {
+      if (e.message.startsWith("UPGRADE_REQUIRED")) {
+        toast.error("Free plan limit reached this month — upgrade to Pro for unlimited posts.");
+      } else {
+        toast.error(e.message);
+      }
+    },
   });
 
   const delMut = useMutation({
@@ -124,6 +170,8 @@ function Dashboard() {
 
   const yt = ytQuery.data;
   const posts = postsQuery.data ?? [];
+  const billing = billingQuery.data;
+  const isPro = billing?.plan === "pro";
 
   return (
     <div className="min-h-screen">
@@ -134,6 +182,13 @@ function Dashboard() {
             JagX Posters
           </div>
           <div className="flex items-center gap-3">
+            {billing && (
+              isPro ? (
+                <Badge className="gap-1 bg-primary/20 text-primary hover:bg-primary/20"><Crown className="h-3 w-3" />Pro</Badge>
+              ) : (
+                <Badge variant="secondary">Free</Badge>
+              )
+            )}
             <span className="hidden text-xs text-muted-foreground sm:inline">{user.email}</span>
             <Button variant="ghost" size="sm" onClick={signOut}><LogOut className="h-4 w-4" /></Button>
           </div>
@@ -163,6 +218,43 @@ function Dashboard() {
             <Button onClick={connectYouTube} className="glow"><Youtube className="mr-2 h-4 w-4" />Connect YouTube</Button>
           )}
         </section>
+
+        {/* Premium / billing */}
+        {billing && !isPro && (
+          <section className="panel mb-8 overflow-hidden border-primary/30 p-6">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2 text-lg font-bold"><Crown className="h-5 w-5 text-primary" />Go Pro — ₦{billing.priceNgn.toLocaleString()}/month</div>
+                <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
+                  <li>• Unlimited generations & posts (no monthly cap)</li>
+                  <li>• Richer AI metadata: more tags, longer descriptions</li>
+                  <li>• Bulk TikTok import — paste up to 10 links at once</li>
+                  <li>• Deeper analytics: best time to post, 20-video breakdown</li>
+                </ul>
+              </div>
+              <Button onClick={() => upgradeMut.mutate()} disabled={upgradeMut.isPending} className="glow shrink-0">
+                {upgradeMut.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Crown className="mr-2 h-4 w-4" />}
+                Upgrade with Paystack
+              </Button>
+            </div>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <div>
+                <div className="mb-1 flex justify-between text-xs text-muted-foreground">
+                  <span>Generations this month</span>
+                  <span>{billing.usage.generationsCount}/{billing.limits.generationsPerMonth}</span>
+                </div>
+                <Progress value={(billing.usage.generationsCount / billing.limits.generationsPerMonth) * 100} />
+              </div>
+              <div>
+                <div className="mb-1 flex justify-between text-xs text-muted-foreground">
+                  <span>Posts this month</span>
+                  <span>{billing.usage.postsCount}/{billing.limits.postsPerMonth}</span>
+                </div>
+                <Progress value={(billing.usage.postsCount / billing.limits.postsPerMonth) * 100} />
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* Channel analytics */}
         {yt && (
@@ -214,6 +306,29 @@ function Dashboard() {
                     ))}
                   </div>
                 )}
+
+                {isPro ? (
+                  statsQuery.data?.bestTimes && statsQuery.data.bestTimes.length > 0 && (
+                    <div className="panel mt-4 p-4">
+                      <div className="mb-2 flex items-center gap-2 font-semibold"><Clock className="h-4 w-4 text-primary" />Best times to post</div>
+                      <div className="grid gap-2 sm:grid-cols-3">
+                        {statsQuery.data.bestTimes.map((t, i) => (
+                          <div key={i} className="rounded-md bg-accent/50 p-3 text-center">
+                            <div className="text-sm font-bold">{t.dayOfWeek} {t.hourUtc}:00 UTC</div>
+                            <div className="text-xs text-muted-foreground">avg {formatCompact(t.avgViews)} views ({t.sampleSize} video{t.sampleSize === 1 ? "" : "s"})</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )
+                ) : (
+                  <div className="panel mt-4 flex items-center justify-between gap-4 border-dashed p-4">
+                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                      <Lock className="h-4 w-4" />"Best time to post" analysis is a Pro feature.
+                    </div>
+                    <Button size="sm" variant="outline" onClick={() => upgradeMut.mutate()}>Upgrade</Button>
+                  </div>
+                )}
               </>
             )}
           </section>
@@ -221,8 +336,44 @@ function Dashboard() {
 
         {/* Submit form */}
         <section className="panel mb-8 p-6">
-          <h2 className="text-xl font-bold">New post</h2>
-          <p className="mt-1 text-sm text-muted-foreground">Paste a TikTok URL — we'll fetch the video and generate viral metadata.</p>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-bold">New post</h2>
+              <p className="mt-1 text-sm text-muted-foreground">Paste a TikTok URL — we'll fetch the video and generate viral metadata.</p>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => { if (!isPro) { upgradeMut.mutate(); return; } setBulkOpen((o) => !o); }}
+            >
+              {isPro ? <ListPlus className="mr-2 h-4 w-4" /> : <Lock className="mr-2 h-4 w-4" />}
+              Bulk import{!isPro && " (Pro)"}
+            </Button>
+          </div>
+          {bulkOpen && isPro && (
+            <div className="mt-4 rounded-md border border-dashed border-border p-4">
+              <Label>Paste up to 10 TikTok URLs, one per line</Label>
+              <Textarea
+                rows={4}
+                className="mt-2"
+                placeholder={"https://www.tiktok.com/@user/video/...\nhttps://vt.tiktok.com/..."}
+                value={bulkText}
+                onChange={(e) => setBulkText(e.target.value)}
+              />
+              <div className="mt-2 flex justify-end gap-2">
+                <Button variant="ghost" size="sm" onClick={() => setBulkOpen(false)}>Cancel</Button>
+                <Button
+                  size="sm"
+                  className="glow"
+                  disabled={bulkMut.isPending || !bulkText.trim()}
+                  onClick={() => bulkMut.mutate(bulkText.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 10))}
+                >
+                  {bulkMut.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ListPlus className="mr-2 h-4 w-4" />}
+                  Generate drafts
+                </Button>
+              </div>
+            </div>
+          )}
           <div className="mt-4 flex flex-col gap-3 sm:flex-row">
             <Input
               placeholder="https://www.tiktok.com/@user/video/..."
@@ -239,6 +390,11 @@ function Dashboard() {
               Generate
             </Button>
           </div>
+          {billing && !isPro && (
+            <div className="mt-2 text-xs text-muted-foreground">
+              {billing.usage.generationsCount}/{billing.limits.generationsPerMonth} free generations used this month.
+            </div>
+          )}
         </section>
 
         {/* Posts list */}
@@ -271,6 +427,22 @@ function Dashboard() {
           </DialogHeader>
           {meta && (
             <div className="space-y-4">
+              {/* Live YouTube-style preview */}
+              <div className="overflow-hidden rounded-lg border border-border">
+                <div className="relative aspect-video w-full bg-black">
+                  {tiktokInfo?.thumbnail ? (
+                    <img src={tiktokInfo.thumbnail} alt="" className="h-full w-full object-cover" />
+                  ) : (
+                    <div className="grid h-full w-full place-items-center text-muted-foreground"><Play className="h-8 w-8" /></div>
+                  )}
+                  <span className="absolute bottom-2 right-2 rounded bg-black/80 px-1.5 py-0.5 text-xs text-white">Shorts</span>
+                </div>
+                <div className="bg-card p-3">
+                  <div className="line-clamp-2 font-semibold leading-snug">{meta.title || "Untitled"}</div>
+                  {tiktokInfo?.author && <div className="mt-1 text-xs text-muted-foreground">via @{tiktokInfo.author}</div>}
+                </div>
+              </div>
+
               <div>
                 <Label>Title</Label>
                 <Input value={meta.title} onChange={(e) => setMeta({ ...meta, title: e.target.value })} maxLength={100} />
@@ -293,6 +465,21 @@ function Dashboard() {
                   ))}
                 </div>
               </div>
+
+              {rawOutput && (
+                <Collapsible open={showRaw} onOpenChange={setShowRaw}>
+                  <CollapsibleTrigger asChild>
+                    <button className="flex w-full items-center justify-between rounded-md border border-border px-3 py-2 text-xs text-muted-foreground hover:bg-accent/50">
+                      <span className="flex items-center gap-1.5"><Code2 className="h-3.5 w-3.5" />View raw AI output ({billing?.plan === "pro" ? "z-ai/glm-5.2 · pro" : "z-ai/glm-5.2"})</span>
+                      <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showRaw ? "rotate-180" : ""}`} />
+                    </button>
+                  </CollapsibleTrigger>
+                  <CollapsibleContent>
+                    <pre className="mt-2 max-h-64 overflow-auto rounded-md bg-black/80 p-3 text-xs text-green-400"><code>{rawOutput}</code></pre>
+                  </CollapsibleContent>
+                </Collapsible>
+              )}
+
               <div>
                 <Label htmlFor="sched">Schedule (optional — leave blank to post now)</Label>
                 <Input id="sched" type="datetime-local" value={schedule} onChange={(e) => setSchedule(e.target.value)} min={new Date(Date.now() + 60_000).toISOString().slice(0, 16)} />
